@@ -63,6 +63,8 @@ function githubMock(opts = {}) {
     assert.equal(u.password, "");
     assert.equal(String(url).includes("test-token"), false);
     assert.equal(init.headers.Authorization, "Bearer test-token");
+    assert.ok(init.signal instanceof AbortSignal, "GitHub fetch should carry an AbortSignal timeout");
+    assert.equal(u.pathname.includes("%2F"), false, `branch path should not encode slashes: ${u.pathname}`);
     assert.doesNotMatch(u.pathname, /youtu\.be|evil\.example|watch/);
     assert.doesNotMatch(u.search, /youtu\.be|evil\.example/);
     const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
@@ -131,6 +133,7 @@ test("a saved link opens one review pull request and does not edit the shelf", a
   assert.equal(filed.duration, undefined);
   assert.ok(gh.calls.every((call) => call.startsWith("GET ") || call.startsWith("POST ")));
   assert.equal(gh.calls.some((call) => call.includes("channels/")), false);
+  assert.equal(gh.calls.includes(`GET /repos/omnifinn/plebflix-tv/git/ref/heads/rec/${shelf.rows[0].id}`), true);
 
   const calls = gh.calls.length;
   const again = await handleSubmit(post({ url: WATCH, channel: "international" }), env(shelf, gh));

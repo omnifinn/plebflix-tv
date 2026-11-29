@@ -128,7 +128,7 @@ async function openRemovalPr(token, repo, plans) {
   const gh = github(token);
   const info = await gh(`/repos/${repo}`);
   const baseBranch = info.default_branch;
-  const ref = await gh(`/repos/${repo}/git/ref/heads/${encodeURIComponent(baseBranch)}`);
+  const ref = await gh(`/repos/${repo}/git/ref/heads/${encodeRef(baseBranch)}`);
   const baseSha = ref.object.sha;
   const commit = await gh(`/repos/${repo}/git/commits/${baseSha}`);
   const names = (await readdir("channels")).filter((name) => name.endsWith(".json") && name !== "categories.json" && name !== "schedule.json").sort();
@@ -137,13 +137,17 @@ async function openRemovalPr(token, repo, plans) {
     const file = await gh(`/repos/${repo}/contents/channels/${name}?ref=${encodeURIComponent(baseBranch)}`);
     docs.push(JSON.parse(Buffer.from(file.content || "", "base64").toString("utf8")));
   }
+  const categoriesFile = await gh(`/repos/${repo}/contents/channels/categories.json?ref=${encodeURIComponent(baseBranch)}`);
+  const categories = JSON.parse(Buffer.from(categoriesFile.content || "", "base64").toString("utf8"));
+  const scheduleFile = await gh(`/repos/${repo}/contents/channels/schedule.json?ref=${encodeURIComponent(baseBranch)}`);
+  const schedule = JSON.parse(Buffer.from(scheduleFile.content || "", "base64").toString("utf8"));
   const remotePlans = plans
     .map((entry) => ({
       channel: docs.find((doc) => doc.id === entry.channel.id) || entry.channel,
       plan: entry.plan,
     }))
     .filter((entry) => entry.channel?.items);
-  const applied = applyDrops(docs, remotePlans);
+  const applied = applyDrops(docs, remotePlans, { categories, schedule });
   if (!applied.removed.length) throw new Error("Those tapes are not on the default branch.");
   const treeEntries = [];
   for (const doc of applied.docs) {
@@ -153,11 +157,26 @@ async function openRemovalPr(token, repo, plans) {
     });
     treeEntries.push({ path: `channels/${doc.id}.json`, mode: "100644", type: "blob", sha: blob.sha });
   }
+  const categoriesBlob = await gh(`/repos/${repo}/git/blobs`, {
+    method: "POST",
+    body: JSON.stringify({ content: `${JSON.stringify(applied.categories, null, 2)}\n`, encoding: "utf-8" }),
+  });
+  treeEntries.push({ path: "channels/categories.json", mode: "100644", type: "blob", sha: categoriesBlob.sha });
+  const scheduleBlob = await gh(`/repos/${repo}/git/blobs`, {
+    method: "POST",
+    body: JSON.stringify({ content: `${JSON.stringify(applied.schedule, null, 2)}\n`, encoding: "utf-8" }),
+  });
+  treeEntries.push({ path: "channels/schedule.json", mode: "100644", type: "blob", sha: scheduleBlob.sha });
   const resourcesBlob = await gh(`/repos/${repo}/git/blobs`, {
     method: "POST",
     body: JSON.stringify({ content: applied.resources, encoding: "utf-8" }),
   });
   treeEntries.push({ path: "RESOURCES.md", mode: "100644", type: "blob", sha: resourcesBlob.sha });
+  const creditsBlob = await gh(`/repos/${repo}/git/blobs`, {
+    method: "POST",
+    body: JSON.stringify({ content: applied.credits, encoding: "utf-8" }),
+  });
+  treeEntries.push({ path: "public/credits.html", mode: "100644", type: "blob", sha: creditsBlob.sha });
   const tree = await gh(`/repos/${repo}/git/trees`, {
     method: "POST",
     body: JSON.stringify({ base_tree: commit.tree.sha, tree: treeEntries }),
@@ -189,16 +208,20 @@ async function openRemovalPr(token, repo, plans) {
     });
     return pr.html_url;
   } catch (error) {
-    await gh(`/repos/${repo}/git/refs/heads/${encodeURIComponent(branch)}`, { method: "DELETE" }).catch(() => {});
+    await gh(`/repos/${repo}/git/refs/heads/${encodeRef(branch)}`, { method: "DELETE" }).catch(() => {});
     throw error;
   }
 }
+
+/** @param {string} ref */
+const encodeRef = (ref) => ref.split("/").map(encodeURIComponent).join("/");
 
 /** @param {string} token */
 function github(token) {
   return async (path, init = {}) => {
     const response = await fetch(`https://api.github.com${path}`, {
       ...init,
+      signal: init.signal ?? AbortSignal.timeout(10_000),
       headers: {
         Accept: "application/vnd.github+json",
         Authorization: `Bearer ${token}`,

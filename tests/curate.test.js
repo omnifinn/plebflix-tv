@@ -84,3 +84,34 @@ test("the report names drops and the eras to look for", () => {
   assert.equal(applied.docs[0].items.some((item) => item.id === "tired"), false);
   assert.match(applied.resources, /Plebflix TV tape library/);
 });
+
+test("applyDrops prunes categories, schedule slots, and regenerates credits", () => {
+  const doc = channel(
+    "international",
+    Array.from({ length: 30 }, (_, index) => tape(index === 0 ? "tired" : `keep-${index}`, 1999)),
+  );
+  const categories = {
+    channels: [
+      {
+        id: "komedia",
+        short: { suomi: "KOMEDIA", international: "COMEDY" },
+        name: { suomi: "Komedia", international: "Comedy" },
+      },
+    ],
+    assign: Object.fromEntries(doc.items.map((item) => [item.id, ["komedia"]])),
+  };
+  const schedule = {
+    defaults: { order: "seeded", hold_out_hours: 6, ident_seconds: 8, idents: false, slots: [] },
+    channels: {
+      international: { slots: [{ at: "12:00", tape: "tired" }, { at: "13:00", tape: "keep-1" }] },
+    },
+  };
+  const report = renderReport([doc], { international: { tired: { up: 1, down: 15 } } }, { day: "2026-10-29" });
+  const applied = applyDrops([doc], report.plans, { categories, schedule });
+  assert.deepEqual(applied.removed, ["tired"]);
+  assert.equal("tired" in applied.categories.assign, false);
+  assert.equal("keep-1" in applied.categories.assign, true);
+  assert.deepEqual(applied.schedule.channels.international.slots, [{ at: "13:00", tape: "keep-1" }]);
+  assert.doesNotMatch(applied.credits, />tired</);
+  assert.match(applied.credits, />keep-1</);
+});

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -81,4 +81,38 @@ test("credits names the share image and links the Wikimedia Commons file", () =>
     /The Boxing Cats \(Prof\. Welton's\) \(1894\), Edison Manufacturing Co\. \/ W\. K\. L\. Dickson &amp; William Heise\. Public domain, via Wikimedia Commons\./,
   );
   assert.match(html, /https:\/\/commons\.wikimedia\.org\/wiki\/File:The_boxing_cats_\(Prof\._Welton%27s\)\.ogv/);
+});
+
+function assertApiSecurityHeaders(response) {
+  assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(response.headers.get("referrer-policy"), "strict-origin-when-cross-origin");
+  assert.equal(response.headers.get("permissions-policy"), "camera=(), microphone=(), geolocation=(), payment=()");
+  assert.equal(response.headers.get("content-security-policy"), "default-src 'none'; frame-ancestors 'none'");
+}
+
+test("API routes include security headers and /api/geo allows only GET/HEAD", async () => {
+  const getGeo = await worker.fetch(new Request("https://plebflix.test/api/geo"), { ASSETS: assets() });
+  assert.equal(getGeo.status, 200);
+  assertApiSecurityHeaders(getGeo);
+  const geoBody = await getGeo.json();
+  assert.equal(geoBody.tv, "international");
+
+  const headGeo = await worker.fetch(new Request("https://plebflix.test/api/geo", { method: "HEAD" }), { ASSETS: assets() });
+  assert.equal(headGeo.status, 200);
+  assertApiSecurityHeaders(headGeo);
+  assert.equal(await headGeo.text(), "");
+
+  const postGeo = await worker.fetch(new Request("https://plebflix.test/api/geo", { method: "POST" }), { ASSETS: assets() });
+  assert.equal(postGeo.status, 405);
+  assert.equal(postGeo.headers.get("allow"), "GET, HEAD");
+  assertApiSecurityHeaders(postGeo);
+
+  const missing = await worker.fetch(new Request("https://plebflix.test/api/nonexistent"), { ASSETS: assets() });
+  assert.equal(missing.status, 404);
+  assertApiSecurityHeaders(missing);
+});
+
+test("public/app.js defines showCard for every showCard call site", async () => {
+  const src = await readFile("public/app.js", "utf8");
+  assert.match(src, /function showCard\(/);
 });

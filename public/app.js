@@ -53,6 +53,8 @@ let pausePos = 0;
 let player = null;
 let playerKind = "";
 let loadedKey = "";
+let earlyCutKey = "";
+let earlyCutUntil = 0;
 let ignoreUntil = 0;
 let streak = 0;
 let brokenHold = false;
@@ -166,6 +168,8 @@ let statsDay = "";
 let statsPending = null;
 /** language id → the day its snapshot in statsMap is for */
 const statsLoaded = {};
+/** language id → monotonic version incremented whenever statsMap[id] changes */
+const statsVersion = {};
 async function pullStats(day, ids = LANGS) {
   await Promise.all(
     ids.map(async (id) => {
@@ -177,6 +181,7 @@ async function pullStats(day, ids = LANGS) {
         if (body?.items && typeof body.items === "object" && !Array.isArray(body.items)) {
           statsMap[id] = body.items;
           statsLoaded[id] = day;
+          statsVersion[id] = (statsVersion[id] || 0) + 1;
         }
       } catch {
         /* retried by ensureStats; until then the day airs unweighted */
@@ -203,13 +208,13 @@ function playlist(id = channelId) {
     statsDay = day;
     ensureStats();
   }
-  const stats = statsFor(statsMap, id);
-  const sig = JSON.stringify(stats);
-  if (!broadcastCache || broadcastCache.id !== id || broadcastCache.day !== day || broadcastCache.sig !== sig) {
+  const ver = statsVersion[langOf(id)] || 0;
+  if (!broadcastCache || broadcastCache.id !== id || broadcastCache.day !== day || broadcastCache.ver !== ver) {
+    const stats = statsFor(statsMap, id);
     broadcastCache = {
       id,
       day,
-      sig,
+      ver,
       items: buildBroadcast(channel, now(), stats, resolveDefinition(scheduleDoc, id)),
     };
   }
@@ -552,7 +557,7 @@ function renderSchedule(spot) {
   }
   const at0 = now();
   const dayStartMs = dayStartSeconds(at0) * 1000;
-  const key = `${channelId}:${broadcastCache?.day}:${items.length}`;
+  const key = `${channelId}:${broadcastCache?.day}:${broadcastCache?.ver}:${items.length}`;
   if (key !== lastSchedKey) {
     lastSchedKey = key;
     schedLiveIndex = -1;
@@ -634,6 +639,14 @@ function followRow(row, list) {
   schedFollowed = row;
   schedAutoScrollUntil = Date.now() + 400;
   well.scrollTop = Math.max(0, row.offsetTop - list.offsetTop - row.offsetHeight * 1.5);
+}
+
+function showCard(text) {
+  const card = $("card");
+  card.hidden = false;
+  card.classList.remove("ident");
+  $("card-mark").textContent = "PLEBFLIX";
+  $("card-sub").textContent = text;
 }
 
 function hideCard() {
@@ -1172,6 +1185,10 @@ async function loadCurrent(force) {
     stopVideo();
   }
   if (mode === "stopped" || brokenHold) return;
+  if (force) {
+    earlyCutKey = "";
+    earlyCutUntil = 0;
+  }
   if (demandExpired()) {
     finishDemand();
     return;
@@ -1586,7 +1603,13 @@ function advance(reason) {
       // The file ran out a moment before the broadcast clock does (durations are whole seconds). Cover the last
       // frame and let tick() cross the boundary on the shared clock; jumping ahead would turn LIVE into a timeshift.
       // A next tape already loaded cuts in now: it is under a second early, inside the drift tolerance.
-      if (cutToPrepared(prepared?.key, 0)) return;
+      const nextKey = prepared?.key;
+      if (cutToPrepared(nextKey, 0)) {
+        const remainingMs = Math.max(0, (spot.item.duration - spot.offset) * 1000);
+        earlyCutKey = nextKey;
+        earlyCutUntil = Date.now() + Math.min(remainingMs + 1000, 3000);
+        return;
+      }
       $("poster").style.opacity = "1";
       return;
     }
@@ -1844,6 +1867,8 @@ function onStop() {
   mode = "stopped";
   cancelPrepared();
   loadedKey = "";
+  earlyCutKey = "";
+  earlyCutUntil = 0;
   loadGen += 1;
   introActive = false;
   stopVideo();
@@ -2102,6 +2127,15 @@ function tick() {
   const key = spot.demand
     ? `demand:${channelId}:${spot.item.id}`
     : `${channelId}:${broadcastCache?.day || dayKey(now())}:${spot.index}:${spot.item.id}`;
+  if (earlyCutKey) {
+    if (key === earlyCutKey || Date.now() >= earlyCutUntil || mode !== "live") {
+      earlyCutKey = "";
+      earlyCutUntil = 0;
+    } else if (loadedKey === earlyCutKey) {
+      updateChrome(spot);
+      return;
+    }
+  }
   if (key !== loadedKey) loadCurrent(false);
   else {
     updateChrome(spot);
